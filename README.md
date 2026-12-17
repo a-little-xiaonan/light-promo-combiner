@@ -1,296 +1,80 @@
 # light-promo-combiner
-轻量级电商优惠计算组件，基于算法处理多优惠规则，支持优惠叠加互斥逻辑，输出最优促销方案
 
-<div align=center>
-  <img width="340" src="./IMG/img_2.png" />
-</div>
+轻量级 Java 电商优惠计算组件。它根据优惠的叠加、互斥和优先级规则，比较不同的使用顺序，返回候选方案中的最低应付金额和每一步的优惠明细。
 
-<div align="center">
-  <a href="javascript:;"><img src="https://img.shields.io/appveyor/build/gruntjs/grunt?label=%E6%9E%84%E5%BB%BA" /></a>
-  <a href="javascript:;"><img src="https://img.shields.io/appveyor/build/gruntjs/grunt?label=%E6%B5%8B%E8%AF%95" /></a>
-  <a href="javascript:;"><img src="https://img.shields.io/appveyor/build/gruntjs/grunt?label=%E6%96%87%E6%A1%A3" /></a>
-  <a href="javascript:;"><img src="https://img.shields.io/badge/%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE-Apache-brightgreen" alt="License"></a>
-</div>
+## 为什么要比较使用顺序？
 
+一笔 100 元的订单可以使用整单八折券和满 100 减 20 元券。如果每一步都按当前应付金额判断门槛，使用顺序就会影响最终价格。
 
-<br />
+- **先打折，再满减**。打折后只剩 80 元，达不到满减门槛，最终支付 80 元。
+- **先满减，再打折**。满减后剩 80 元，仍可享受八折，最终支付 **64 元**。
 
-## Stateless高性能优惠叠加计算框架
-#### 背景：
+![整单八折与满减的两种使用顺序](IMG/img.png)
 
-优惠是营销转化链路的重要抓手，对刺激用户消费起到至关重要的作用，目前市场上的优惠主要包含活动（如拼多多的砍一刀、天猫农场、新用户首购、复购、积分等）和券（如折扣券、代金券、商品券、买A赠B等），复杂的优惠规则让用户很难自行计算优惠叠加的顺序，或许用户在复杂的优惠规则中降低购买商品的欲望，对于参加了多个活动、有多个优惠券情况尤为明显。
+## 快速开始
 
-优惠的计算顺序可以分为平行式和渐进式，其中平行式优惠之间没有依赖关系，而渐进式优惠之间则存在依赖关系，即下一个优惠取决于上一步的优惠结果，假设小明消费了100元，有一个8折优惠券和一个满100-20的优惠券，则这2个优惠的使用顺序有以下两种情况：
+1. 准备 JDK 8 和 Maven，在 IDE 中打开 [pom.xml](pom.xml) 并导入依赖。
+2. 运行 [App.java](src/main/java/com/github/qcalculator/demo/App.java) 的 `main` 方法，启动 Spring Boot 应用。
+3. 访问 [http://localhost:8080/test](http://localhost:8080/test)，查看模拟订单的应付金额和优惠明细。
 
-<img src="./IMG/img.png" width="60%">
+[示例订单](src/main/java/com/github/qcalculator/demo/biz/TestController.java) 包含 4 件单价 20 元的商品和 2 件单价 10 元的商品，合计 100 元。与上图不同，示例只对**当前单价最高的 SKU** 打八折。
 
-`Q-calculator`采用很多新颖的算法实现了高性能求解优惠最优排列。
+| 计算步骤 | 规则 | 应付金额 |
+| --- | --- | ---: |
+| 原价 | 4 × 20 元 + 2 × 10 元 | 100.00 元 |
+| 满减 `manjian` | 满 100 元减 20 元，减免额均摊到 6 件商品 | 80.00 元 |
+| 折扣 `zhekou` | 对均摊后单价为 16.67 元的 4 件商品打八折 | **66.67 元** |
 
-<img src="./IMG/img_1.png" width="90%">
+接口中的金额单位为**分**。返回结果中的 `6667` 表示应付 66.67 元，每一步的 `beforeCalcPrice` 和 `afterCalcPrice` 分别记录优惠前后的金额。
 
-#### 核心计算类 Permutation&lt;T extends GoodsItem&gt;
+## 计算流程
 
-`Permutation`是一个抽象类，是`Q-calculator`的核心，在`Permutation`中使用了很多优化策略来保证性能，这些策略包括：
+### 1. 根据叠加和互斥规则分组
 
-- 预存的排列数结果集
+[DiscountGroupUtil](src/main/java/com/github/qcalculator/core/utils/DiscountGroupUtil.java) 先按优惠的 `type` 和 `id` 匹配当前订单可用的优惠，再将规则展开为可共同计算的候选组。
 
-这么设计的原因是在业务场景中需要频繁的计算排列，对于某个长度的序列，其排列结果是固定的。在`Permutation`类中的`PERMUTATIONS`属性存放了7以内的排列数结果集，这里使用了`Byte`来存储，因此占用的内存空间非常小。
-```Java
-private final static Map<Integer,Collection<List<Byte>>> PERMUTATIONS = Maps.newHashMap();
+例如，活动 A、B 可以叠加（`share`），优惠券 C、D 互斥（`exclude`）。当两张券都可用时，会得到两组候选方案。
 
-```
-这个动作在类加载即完成，如果对7不满意，可以调整`SUPPORTEDSIZE`的大小，7是我们在实现中摸出来的兼顾业务和性能的参数，大家可以根据自己的需要来调整。
-
-```Java
-public final static int SUPPORTEDSIZE = 7;
-
-static{
-      //前置计算 1-SUPPORTEDSIZE 之间所有排列组合
-    for(byte i=1;i<=SUPPORTEDSIZE;i++){
-       PERMUTATIONS.put((int)i,Collections2.permutations(IntStream.range(0,i).boxed().map(x->(byte)x.intValue()).collect(Collectors.toList())));
-      }
-  }
-
+```text
+活动 A + 活动 B + 优惠券 C
+活动 A + 活动 B + 优惠券 D
 ```
 
-- $A_n^3$ 级别缓存
+### 2. 筛选商品并预计算
 
-相对于传统的`Key-Value`结构，求解 $A_n^n$ 问题的缓存需要特殊设计，对一个优惠集合而言 $A_n^3$ 意味着缓存 n x (n-1) x (n-2) 条数据，默认n为7则需要缓存210条数据，兼顾内存大小和缓存带来的性能收益， $A_n^3$ 是最为合适的。
+[DiscountContext.create](src/main/java/com/github/qcalculator/core/model/common/DiscountContext.java) 为每组优惠创建计算上下文，按商品、SKU 或类目筛选参与各项优惠的商品。
 
-`Permutation`的成员变量`cache`来实现高性能缓存。
+与使用顺序无关的操作可以提前完成。例如，[PreGroupBy](src/main/java/com/github/qcalculator/demo/biz/precompute/PreGroupBy.java) 先按 SKU 对商品分组。后续每次计算折扣时，计算器沿用分组结果，再根据当时的单价选出要打折的那一组。
 
-```Java
-private final Map<Integer, CalcState<T>> cache = Maps.newHashMap();
-```
-可能你已经注意到，`cache`的键是`Integer`类型的，的确，通常`String`会更常用，然而在万次计算的场景下，`String`的拼接已经成了瓶颈。
-为了实现高性能的键，`Permutation`通过位移对`Byte`数组的前3位进行扰动，确保键的唯一性和性能。
+### 3. 比较顺序并选出最低价
 
-```Java
-private static Integer calcKey(List<Byte> a){
-       return  a.size()>=3?(a.get(0) << 6)+ (a.get(1) << 3) + a.get(2):0;
-}
-```
+[Permutation](src/main/java/com/github/qcalculator/core/permutation/Permutation.java) 枚举组内优惠的排列，逐步调用对应的计算器。每一步都以上一步的应付金额为起点。
 
-`Permutation`提供了保存点来实现 $A_n^3$ 级别缓存，`CalcState` 记录了计算到第3步的状态，包括当前订单优惠金额和计算过程、已享用优惠的商品等，这些属性的保存和回放`Permutation`已经帮你做好了，`Permutation`额外提供了抽象的保存和回放方法来满足你的个性化诉求。
+- **优先级**由 `calculateGroup` 控制。数值小的优惠先计算，同一优先级内可以交换顺序。
+- **必选优惠**通过 `mustUse` 指定。只有全部必选优惠都实际产生减免，当前方案才有资格参与比较。
+- **结果**由 `CalcResult` 保存。示例将各组的最低价与当前最低价比较，保留更低的金额和对应的 `CalcStage` 明细。
 
-```Java
-   /**
-     * 业务将状态记录到保存点
-     * @param state 保存点对象
-     */
-    protected abstract void makeSnapshot(CalcState<T> state,DiscountContext<T> context);
+## 计算规模与缓存
 
-    /**
-     * 业务返回保存点状态
-     * @param state 保存点对象
-     */
-    protected abstract void backToSnapshot(CalcState<T> state,DiscountContext<T> context);
+7 个优惠有 5,040 种排列。为控制计算量，`DiscountGroupUtil` 只保留至少有 2 个可用优惠的组，每组最多选取 7 个参与全排列。示例会跳过超出上限的优惠，并在累计估算次数超过 100,000 时停止处理后续组。因此，最低价只覆盖实际参与计算的方案。
+
+当多个排列的前三步相同时，引擎可以通过快照复用这三步的计算结果。
+
+```text
+A → B → C → D → E
+A → B → C → E → D
 ```
 
-优惠计算是有优先级的，必须保证属性`calculateGroup`值小的在前面运算，当`backToSnapshot`发生时，需要额外判断缓存中最后一个优惠和当前准备计算优惠之间的关系，若不满足则直接跳出。`checkIfWakeUpJump`方法将在缓存被使用后立刻判断是否需要继续下去。
+例如，第二个排列可以恢复到 C 执行完毕时的状态，再依次计算 E 和 D。引擎会保存当时的应付金额、计算步骤和已享受优惠的商品记录。
 
-#### 上下文类 DiscountContext&lt;T extends GoodsItem&gt;
+[示例中的 Flowable](src/main/java/com/github/qcalculator/demo/biz/Flowable.java) 默认关闭缓存。启用前，需要在 `makeSnapshot` 和 `backToSnapshot` 中保存、恢复单品价格等业务状态。
 
-`DiscountContext`是上下文，也是`Permutation`的成员变量，`DiscountContext`同样包含很多优化策略：
+## 扩展优惠类型
 
-- CalcStage数组
+1. 继承 [AbstractCalculator](src/main/java/com/github/qcalculator/core/discount/impl/AbstractCalculator.java)，实现 `calc` 方法。返回优惠后的订单应付金额，未达到使用条件时原样返回 `prevStagePrice`。
+2. 用 `@Component` 注册计算器，Bean 名称与 `DiscountWrapper.type` 保持一致。例如，[满减计算器](src/main/java/com/github/qcalculator/demo/biz/calc/ManjianCalc.java) 使用 `@Component("manjian")`。
+3. 如需预计算，实现 [PreCompute](src/main/java/com/github/qcalculator/core/precompute/PreCompute.java)，通过 `matchTypes()` 指定适用的优惠类型，并在 [calculator-core.properties](src/main/resources/calculator-core.properties) 中配置 `precompute.path` 扫描实现类所在的包。
 
-在变更最频繁也是最重要的计算步骤对象`CalcStage`使用数组存储，该数组随着上下文创建而创建，在`Permutation`中使用
+## 许可证
 
-```Java
-Arrays.fill(arr,null);
-```
-
-将该数组清空并让它投入下一次计算，这样一次全排列过程中，数组只会被创建一次，避免了频繁创建数组带来的性能损耗。
-
-- 预计算
-
-`DiscountContext`的初始化方法是静态的`create`方法，该方法将商品和优惠进行绑定，同时执行一些用户自定义的逻辑，我们称之为`预计算`，预计算的结果会被保存在`DiscountContext`的`preCompute`属性，可以在后续的计算中直接取用，一劳永逸，避免了在后续的高速迭代中做相同的事情，比如商品分组、求和等等。
-
-#### 预计算 PreCompute&lt;T extends GoodsItem&gt;
-
-预计算提供了接口，要使用预计算首先需要实现PreCompute接口
-
-```Java
-public interface PreCompute<T extends GoodsItem> {
-    /**
-     * 判断符合条件的活动类型，符合才会执行preComputeItems
-     */
-    Set<String> matchTypes();
-
-    /**
-     * 对商品做一些复杂集合操作
-     * @param items 当前参与优惠的商品
-     * @param discount 当前优惠
-     * @param preCompute 存储计算的结果
-     */
-     void preComputeItems(List<T> items, DiscountWrapper discount, Map<String,Object> preCompute);
-}
-```
-
-此外需要在资源目录下建立`calculator-core.properties`文件，配置内容如下
-
-```Java
-precompute.path=你要扫描的包
-```
-`PreComputeHolder`将处理所有的`PreCompute`实现类，只有`matchTypes`匹配的情况下`preComputeItems`方法才会被执行。
-
-```Java
-public class PreComputeHolder {
-    public static Set<PreCompute> COMPUTES= Sets.newHashSet();
-    private final static String PATH = "precompute.path";
-
-    static{
-        Properties properties = new Properties();
-        try {
-              properties = PropertiesLoaderUtils.loadProperties(new FileSystemResource(Objects.requireNonNull(PreComputeHolder.class.getClassLoader().getResource("calculator-core.properties")).getPath()));
-        } catch (Exception ignore) {
-        }
-        String path = properties.getProperty(PATH);
-        if(StringUtils.isNotBlank(path)){
-            Reflections reflections = new Reflections(path);
-            Set<Class<? extends PreCompute>> subTypes = reflections.getSubTypesOf(PreCompute.class);
-            for(Class<? extends PreCompute> clazz:subTypes){
-                try {
-                    COMPUTES.add(clazz.newInstance());
-                } catch (Exception ignore) {
-                }
-            }
-        }
-    }
-}
-```
-
-#### 计算器 Calculator
-
-`Calculator`是单个优惠的计算接口，它有`calcWrap`一个方法，负责具体的优惠计算，但`calcWarp`需要承担一些内部的事情，因此我们提供了抽象类`AbstractCalculator`实现了`calcWrap`，并最终暴露了一个更简单的`calc`方法给使用者。
-
-`AbstractCalculator`的内容如下，`calcWrap`方法负责创建`CalcStage`，维护`CalcStage`数组等内部工作，这对使用者来说是透明的，使用者实现`calc`就好。
-
-```Java
-public abstract class AbstractCalculator<T extends GoodsItem> implements Calculator<T> {
-    public long calcWrap(DiscountContext<T> context, DiscountWrapper discountWrapper, Map<Long, T> records, byte idx, int i) {
-        CalcStage stage = new CalcStage();
-        CalcResult cr = context.getCalcResult();
-        long price= cr.getCurPrice();
-        stage.setBeforeCalcPrice(price);
-        price = calc(context, discountWrapper,records, price, stage);
-        if(price<0){
-            return price;
-        }
-        stage.setAfterCalcPrice(price);
-        stage.setIndex(idx);
-        stage.setStageType(discountWrapper.getType());
-        cr.setCurPrice(price);
-        if(stage.getBeforeCalcPrice()>stage.getAfterCalcPrice()) {
-            cr.getCurStages()[i] = stage;
-        }
-        return price;
-    }
-
-    /**
-     * 返回该优惠下的最终要支付的金额,若不符合则返回 prevStagePrice
-     * @param context 上下文
-     * @param discountWrapper 优惠信息
-     * @param records 记录享受过优惠的单品，key是calculateId，这里只提供容器，添加和判断规则由使用者自行决定
-     * @param prevStagePrice 上一步计算的订单的价格
-     * @param curStage 当前stage
-     * @return
-     */
-    public abstract  long calc(DiscountContext<T> context, DiscountWrapper discountWrapper, Map<Long,T> records, long prevStagePrice, CalcStage curStage);
-
-}
-
-```
-最终用户继承`AbstractCalculator`，需要在`Component`注解中指定一个值，而`CalculatorRouter`将通过这个值来路由到具体的优惠计算器。这个值和`DiscountWrapper`中的`type`属性是对应的。
-
-```Java
-@Component("manjian")
-public class ManjianCalc extends AbstractCalculator<GoodsItem> {
-......
-}
-```
-
-
-#### 共享互斥协议 DiscountGroup
-
-共享互斥协议是一个数组，数组中最多有2个对象，最少1个对象，若只有1个对象，则该对象必然为共享组，即组内优惠可以叠加使用
-```JavaScript
-[
-    {
-        "relation": "share",
-        "items":
-        [
-            {
-                "type": "activity0",
-                "id": "11"
-            }
-            ,
-            {
-                "type": "activity4",
-                "id": "13"
-            } 
-            ,
-            {
-                "type": "coupon1",
-                 "id": "14"
-            }
-        ]
-    }]
-```
-相应地，数组中包含2个对象，则第1个对象的`relation`可以为`share`或者`exclude`，第二个对象的`relation`必须为`exclude`
-
-```JavaScript
-[
-    {
-        "relation": "share",
-        "items":
-        [
-            {
-                "type": "activity0",
-                "id": "11"
-            },
-            {
-                "type": "card3",
-                "id":"12"
-            }
-        ]
-    },
-    {
-        "relation": "exclude",
-        "items":
-        [
-            {
-                "type": "card1",
-                "id": "18"
-            },
-            {
-                "type": "coupon1",
-                "id": "22"
-            }
-        ]
-    }
-]
-```
-最终将转化为共享组，比如上面的协议将转化为下面2个共享组
-
-`activity0-card3-card1`   
-`activity0-card3-coupon1`
-
-工具类 `DiscountGroupUtil` 提供了协议转共享组的方法，由于共享组可能很长，所以先和用户当前订单可享的优惠进行一个交叉过滤，为了提升过滤的性能，要将当前可用优惠转成二级`Map`，这个`Map`的外层键是协议中的`type`，第二层键是协议中的`id`。
-
-```Java
-public static List<Pair<Set<DiscountWrapper>,Set<DiscountWrapper>>> transform(List<List<DiscountGroup>> groups, Map<String, Map<String,DiscountWrapper>> inMap);
-```
-为了保证算力，我们将用户本单可享的优惠分别装在2个集合中，左侧集合的大小为`SUPPORTEDSIZE`，也就是算力之内的、重点保障的优惠，而右侧的集合则尽力而为去叠加即可。  
-从稳定性角度来讲，我们需要给计算次数做一个统计，并在压测中摸清楚阈值，我们提供了`LimitingUtil.count`统计进入`calc`方法的次数，显然在没有开启缓存的情况下，计算次数为 $A_n^n$ x n，在开启缓存的情况下，计算次数为 $A_n^n$ x (n-3) + $A_n^3$
-
-#### CASE
-
-可以在`com.github.qcalculator.discount.demo`找到调用的具体case
-
-
-
-
-
-
+[Apache License 2.0](LICENSE)
